@@ -1,3 +1,4 @@
+-- lua/float-runner.lua
 ---@class FloatRunnerWindowConfig
 ---@field width_ratio number Ratio of editor width for the floating window (default: 0.8).
 ---@field height_ratio number Ratio of editor height for the floating window (default: 0.8).
@@ -5,8 +6,8 @@
 ---@field on_exit_close boolean Close window automatically if command succeeds (default: false).
 
 ---@class FloatRunnerKeymapsConfig
----@field close string Keymap to close the window from normal/terminal mode (default: "q").
----@field rerun string Keymap to rerun the current command (default: "r").
+---@field close string Keymap to close the window from normal mode (default: "q").
+---@field rerun string Keymap to rerun the current command from normal mode (default: "r").
 
 ---@alias FloatRunnerCmd string | fun(file: string, no_ext: string): string
 
@@ -149,9 +150,11 @@ local function spawn(cmd, title)
 	end
 	state.buf, state.win = open_win(title)
 
+	-- FIX 2: Only map these in "n" (Normal) mode.
+	-- Mapping in "t" mode prevents typing the letter "q" in interactive scripts!
 	local km = { buffer = state.buf, silent = true, noremap = true }
-	vim.keymap.set({ "n", "t" }, M.config.keymaps.close, close, km)
-	vim.keymap.set({ "n", "t" }, M.config.keymaps.rerun, function()
+	vim.keymap.set("n", M.config.keymaps.close, close, km)
+	vim.keymap.set("n", M.config.keymaps.rerun, function()
 		spawn(state.cmd, title)
 	end, km)
 
@@ -180,6 +183,12 @@ local function spawn(cmd, title)
 					hl_group = hl,
 				})
 				vim.bo[state.buf].modifiable = false
+
+				-- FIX 1: Drop the user to Normal mode so they can scroll safely
+				-- without Neovim automatically dismissing the dead terminal buffer.
+				if vim.api.nvim_get_current_win() == state.win then
+					vim.cmd("stopinsert")
+				end
 
 				if ok and M.config.window.on_exit_close then
 					close()
