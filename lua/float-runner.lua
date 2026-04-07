@@ -6,7 +6,7 @@
 ---@field on_exit_close boolean Close window automatically if command succeeds (default: false).
 
 ---@class FloatRunnerKeymapsConfig
----@field close string Keymap to close the window from normal mode (default: "q").
+---@field close string Keymap to hide the window from normal mode (default: "q").
 ---@field rerun string Keymap to rerun the current command from normal mode (default: "r").
 
 ---@alias FloatRunnerCmd string | fun(file: string, no_ext: string): string
@@ -70,41 +70,38 @@ local state = {
 	title = nil,
 }
 
---- Checks if the current terminal window and buffer are still valid.
----@return boolean
-local function is_valid()
-	return state.win ~= nil
-		and vim.api.nvim_win_is_valid(state.win)
-		and state.buf ~= nil
-		and vim.api.nvim_buf_is_valid(state.buf)
+--- Hides the floating window without killing the job or deleting the buffer.
+local function hide()
+	if state.win and vim.api.nvim_win_is_valid(state.win) then
+		vim.api.nvim_win_close(state.win, true)
+	end
+	state.win = nil
 end
 
---- Gracefully kills the running job and closes the floating window.
-local function close()
+--- Completely destroys the current run (kills job, deletes window and buffer).
+local function kill()
 	if state.job then
 		vim.fn.jobstop(state.job)
 		state.job = nil
 	end
-	if is_valid() then
-		vim.api.nvim_win_close(state.win, true)
+	hide()
+	if state.buf and vim.api.nvim_buf_is_valid(state.buf) then
+		vim.api.nvim_buf_delete(state.buf, { force = true })
 	end
-	state.win = nil
 	state.buf = nil
 end
 
 -- ── Window ───────────────────────────────────────────────────────────────────
 
---- Calculates dimensions and opens the centered floating window.
+--- Calculates dimensions and opens the centered floating window for a given buffer.
+---@param buf integer Buffer ID to attach to the window.
 ---@param title string The title to display on the top border.
----@return integer buf Buffer ID
----@return integer win Window ID
-local function open_win(title)
+local function show_win(buf, title)
 	local W = M.config.window
 	local cols, rows = vim.o.columns, vim.o.lines
 	local width = math.floor(cols * W.width_ratio)
 	local height = math.floor(rows * W.height_ratio)
 
-	local buf = vim.api.nvim_create_buf(false, true)
 	local win = vim.api.nvim_open_win(buf, true, {
 		relative = "editor",
 		width = width,
@@ -113,22 +110,32 @@ local function open_win(title)
 		row = math.floor((rows - height) / 2),
 		style = "minimal",
 		border = W.border,
-		title = " " .. title .. " ",
+		title = " " .. (title or "") .. " ",
 		title_pos = "center",
 	})
 
+	-- Notice: We no longer kill the job here! We just clear the window state.
 	vim.api.nvim_create_autocmd("WinClosed", {
 		pattern = tostring(win),
 		once = true,
 		callback = function()
-			if state.job then
-				vim.fn.jobstop(state.job)
-			end
-			state.win, state.buf, state.job = nil, nil, nil
+			state.win = nil
 		end,
 	})
 
-	return buf, win
+	state.win = win
+end
+
+--- Toggles the visibility of the current run.
+local function toggle()
+	if state.win and vim.api.nvim_win_is_valid(state.win) then
+		hide()
+	elseif state.buf and vim.api.nvim_buf_is_valid(state.buf) then
+		show_win(state.buf, state.title)
+	else
+		-- If there is no active run, default to running the current file
+		M.run()
+	end
 end
 
 -- ── Core ─────────────────────────────────────────────────────────────────────
@@ -142,18 +149,17 @@ local function spawn(cmd, title)
 	state.cmd = cmd
 	state.title = title
 
-	if is_valid() then
-		if state.job then
-			vim.fn.jobstop(state.job)
-		end
-		vim.api.nvim_win_close(state.win, true)
-	end
-	state.buf, state.win = open_win(title)
+	-- Destroy the old run completely before starting a new one
+	kill()
 
-	-- FIX 2: Only map these in "n" (Normal) mode.
-	-- Mapping in "t" mode prevents typing the letter "q" in interactive scripts!
+	-- Create a fresh, hidden buffer
+	state.buf = vim.api.nvim_create_buf(false, true)
+
+	-- Open the window and attach the buffer
+	show_win(state.buf, title)
+
 	local km = { buffer = state.buf, silent = true, noremap = true }
-	vim.keymap.set("n", M.config.keymaps.close, close, km)
+	vim.keymap.set("n", M.config.keymaps.close, toggle, km)
 	vim.keymap.set("n", M.config.keymaps.rerun, function()
 		spawn(state.cmd, title)
 	end, km)
@@ -162,12 +168,13 @@ local function spawn(cmd, title)
 		term = true,
 		on_exit = function(_, code)
 			state.job = nil
-			if not is_valid() then
+			-- We only care if the BUFFER is valid now. The window might be hidden!
+			if not (state.buf and vim.api.nvim_buf_is_valid(state.buf)) then
 				return
 			end
 
 			vim.schedule(function()
-				if not is_valid() then
+				if not (state.buf and vim.api.nvim_buf_is_valid(state.buf)) then
 					return
 				end
 
@@ -184,14 +191,14 @@ local function spawn(cmd, title)
 				})
 				vim.bo[state.buf].modifiable = false
 
-				-- FIX 1: Drop the user to Normal mode so they can scroll safely
-				-- without Neovim automatically dismissing the dead terminal buffer.
-				if vim.api.nvim_get_current_win() == state.win then
-					vim.cmd("stopinsert")
+				if state.win and vim.api.nvim_win_is_valid(state.win) then
+					if vim.api.nvim_get_current_win() == state.win then
+						vim.cmd("stopinsert")
+					end
 				end
 
 				if ok and M.config.window.on_exit_close then
-					close()
+					hide()
 				end
 			end)
 		end,
@@ -219,7 +226,6 @@ end
 
 -- ── Public API ───────────────────────────────────────────────────────────────
 
---- Executes the configured run command for the current buffer's filetype.
 function M.run()
 	vim.cmd("silent! write")
 	local ft = vim.bo.filetype
@@ -235,7 +241,6 @@ function M.run()
 	spawn(cmd, "  run › " .. vim.fn.expand("%:t"))
 end
 
---- Executes the configured test command for the current buffer's filetype.
 function M.test()
 	vim.cmd("silent! write")
 	local ft = vim.bo.filetype
@@ -251,13 +256,12 @@ function M.test()
 	spawn(cmd, "  tests › " .. ft)
 end
 
---- Initializes the plugin with user-defined configurations.
----@param user_opts? table Partial FloatRunnerConfig to override defaults.
 function M.setup(user_opts)
 	M.config = vim.tbl_deep_extend("force", vim.deepcopy(default_config), user_opts or {})
 	vim.api.nvim_create_user_command("RunCode", M.run, {})
 	vim.api.nvim_create_user_command("RunTest", M.test, {})
-	vim.api.nvim_create_user_command("RunClose", close, {})
+	vim.api.nvim_create_user_command("RunClose", kill, {})
+	vim.api.nvim_create_user_command("RunToggle", toggle, {})
 	vim.api.nvim_create_user_command("RunAgain", function()
 		if state.cmd then
 			spawn(state.cmd, state.title)
