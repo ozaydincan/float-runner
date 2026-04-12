@@ -1,4 +1,4 @@
--- tests/float-runner_spec.lua
+-- lua/float-runner_spec.lua
 local runner = require("float-runner")
 local assert = require("luassert")
 
@@ -142,8 +142,7 @@ describe("float-runner: window", function()
 		-- border is returned as a table of 8 chars for named styles
 		local border = cfg.border
 		-- either the string "double" or a table whose entries spell it out
-		local ok = border == "double"
-			or (type(border) == "table" and vim.inspect(border):find("double"))
+		local ok = border == "double" or (type(border) == "table" and border[1] == "╔")
 		assert.is_truthy(ok, "expected double border, got: " .. vim.inspect(border))
 	end)
 
@@ -157,8 +156,10 @@ describe("float-runner: window", function()
 		local cfg = current_float_config()
 		assert.is_not_nil(cfg)
 		local title = type(cfg.title) == "table" and cfg.title[1][1] or cfg.title
-		assert.is_truthy(title and title:find(vim.fn.fnamemodify(tmp, ":t")),
-			"title should contain filename, got: " .. tostring(title))
+		assert.is_truthy(
+			title and title:find(vim.fn.fnamemodify(tmp, ":t")),
+			"title should contain filename, got: " .. tostring(title)
+		)
 	end)
 end)
 
@@ -285,7 +286,7 @@ describe("float-runner: on_exit status line", function()
 	end)
 
 	it("appends a PASSED line after a zero-exit command", function()
-		runner.setup({ commands = { sh = "exit 0" } })
+		runner.setup({ commands = { sh = "true" } })
 		make_buf("sh")
 		runner.run()
 
@@ -303,7 +304,7 @@ describe("float-runner: on_exit status line", function()
 	end)
 
 	it("appends a FAILED line after a non-zero-exit command", function()
-		runner.setup({ commands = { sh = "exit 1" } })
+		runner.setup({ commands = { sh = "false" } })
 		make_buf("sh")
 		runner.run()
 
@@ -323,7 +324,7 @@ describe("float-runner: on_exit status line", function()
 	it("closes automatically when on_exit_close=true and command succeeds", function()
 		runner.setup({
 			window = { on_exit_close = true },
-			commands = { sh = "exit 0" },
+			commands = { sh = "true" },
 		})
 		make_buf("sh")
 		runner.run()
@@ -338,7 +339,7 @@ describe("float-runner: on_exit status line", function()
 	it("does NOT close when on_exit_close=true but command fails", function()
 		runner.setup({
 			window = { on_exit_close = true },
-			commands = { sh = "exit 1" },
+			commands = { sh = "false" },
 		})
 		make_buf("sh")
 		runner.run()
@@ -348,7 +349,9 @@ describe("float-runner: on_exit status line", function()
 		wait_for(function()
 			local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 			for _, l in ipairs(lines) do
-				if l:find("FAILED") then return true end
+				if l:find("FAILED") then
+					return true
+				end
 			end
 			return false
 		end)
@@ -356,5 +359,264 @@ describe("float-runner: on_exit status line", function()
 		-- Window should still be open
 		local cfg = current_float_config()
 		assert.is_not_nil(cfg, "window should remain open after a failed command")
+	end)
+end)
+
+-- ── Go runner ────────────────────────────────────────────────────────────────
+
+describe("float-runner: Go", function()
+	before_each(function()
+		runner.setup()
+	end)
+
+	after_each(function()
+		vim.cmd("RunClose")
+	end)
+
+	-- Command resolution -------------------------------------------------------
+
+	it("run command is a function", function()
+		assert.are.same("function", type(runner.config.commands.go))
+	end)
+
+	it("run command wraps the file in go run", function()
+		local cmd = runner.config.commands.go("/home/user/main.go", "/home/user/main")
+		assert.are.same('go run "/home/user/main.go"', cmd)
+	end)
+
+	it("run command quotes files with spaces", function()
+		local cmd = runner.config.commands.go("/my project/main.go", "/my project/main")
+		assert.is_truthy(cmd:find('"'), "expected quotes around path with spaces")
+		assert.is_truthy(cmd:find("go run"), "expected go run prefix")
+	end)
+
+	it("test command is the string 'go test ./...'", function()
+		assert.are.same("go test ./...", runner.config.tests.go)
+	end)
+
+	it("deep-merge preserves go run when only test is overridden", function()
+		runner.setup({ tests = { go = "go test -run TestMyFunc ./..." } })
+		assert.are.same("go test -run TestMyFunc ./...", runner.config.tests.go)
+		assert.are.same("function", type(runner.config.commands.go))
+	end)
+
+	it("deep-merge preserves go test when only run is overridden", function()
+		runner.setup({ commands = { go = "go run ./cmd/..." } })
+		assert.are.same("go run ./cmd/...", runner.config.commands.go)
+		assert.are.same("go test ./...", runner.config.tests.go)
+	end)
+
+	-- Window -------------------------------------------------------------------
+
+	it("opens a floating window for a go buffer", function()
+		make_buf("go")
+		runner.run()
+		assert.is_not_nil(current_float_config(), "expected a float for filetype 'go'")
+	end)
+
+	it("window title contains the go filename", function()
+		make_buf("go")
+		local tmp = vim.fn.tempname() .. ".go"
+		vim.api.nvim_buf_set_name(0, tmp)
+		runner.run()
+
+		local cfg = current_float_config()
+		assert.is_not_nil(cfg)
+		local title = type(cfg.title) == "table" and cfg.title[1][1] or cfg.title
+		assert.is_truthy(
+			title and title:find(vim.fn.fnamemodify(tmp, ":t")),
+			"title should contain filename, got: " .. tostring(title)
+		)
+	end)
+
+	it("test() opens a floating window for a go buffer", function()
+		make_buf("go")
+		runner.test()
+		assert.is_not_nil(current_float_config(), "expected a float for go test()")
+	end)
+end)
+
+-- ── Zig runner ───────────────────────────────────────────────────────────────
+
+describe("float-runner: Zig", function()
+	before_each(function()
+		runner.setup()
+	end)
+
+	after_each(function()
+		vim.cmd("RunClose")
+	end)
+
+	-- Command resolution -------------------------------------------------------
+
+	it("run command is the string 'zig build run'", function()
+		assert.are.same("zig build run", runner.config.commands.zig)
+	end)
+
+	it("test command is the string 'zig build test'", function()
+		assert.are.same("zig build test", runner.config.tests.zig)
+	end)
+
+	it("run command can be overridden with zig run for single-file workflows", function()
+		runner.setup({
+			commands = {
+				zig = function(f, _)
+					return 'zig run "' .. f .. '"'
+				end,
+			},
+		})
+		local cmd = runner.config.commands.zig("/home/user/main.zig", "/home/user/main")
+		assert.is_truthy(cmd:find("zig run"), "expected zig run in overridden command")
+		assert.is_truthy(cmd:find("main%.zig"), "expected filename in overridden command")
+	end)
+
+	it("deep-merge preserves zig run when only test is overridden", function()
+		runner.setup({ tests = { zig = "zig build test -- --summary all" } })
+		assert.are.same("zig build test -- --summary all", runner.config.tests.zig)
+		assert.are.same("zig build run", runner.config.commands.zig)
+	end)
+
+	it("deep-merge preserves zig test when only run is overridden", function()
+		runner.setup({ commands = { zig = "zig build run -- --my-flag" } })
+		assert.are.same("zig build run -- --my-flag", runner.config.commands.zig)
+		assert.are.same("zig build test", runner.config.tests.zig)
+	end)
+
+	-- Window -------------------------------------------------------------------
+
+	it("opens a floating window for a zig buffer", function()
+		make_buf("zig")
+		runner.run()
+		assert.is_not_nil(current_float_config(), "expected a float for filetype 'zig'")
+	end)
+
+	it("window title contains the zig filename", function()
+		make_buf("zig")
+		local tmp = vim.fn.tempname() .. ".zig"
+		vim.api.nvim_buf_set_name(0, tmp)
+		runner.run()
+
+		local cfg = current_float_config()
+		assert.is_not_nil(cfg)
+		local title = type(cfg.title) == "table" and cfg.title[1][1] or cfg.title
+		assert.is_truthy(
+			title and title:find(vim.fn.fnamemodify(tmp, ":t")),
+			"title should contain filename, got: " .. tostring(title)
+		)
+	end)
+
+	it("test() opens a floating window for a zig buffer", function()
+		make_buf("zig")
+		runner.test()
+		assert.is_not_nil(current_float_config(), "expected a float for zig test()")
+	end)
+end)
+
+-- ── Lua runner ───────────────────────────────────────────────────────────────
+
+describe("float-runner: Lua", function()
+	before_each(function()
+		runner.setup()
+	end)
+
+	after_each(function()
+		vim.cmd("RunClose")
+	end)
+
+	-- Command resolution -------------------------------------------------------
+
+	it("run command is a function", function()
+		assert.are.same("function", type(runner.config.commands.lua))
+	end)
+
+	it("run command wraps the file in luajit", function()
+		local cmd = runner.config.commands.lua("/home/user/script.lua", "/home/user/script")
+		assert.are.same('luajit "/home/user/script.lua"', cmd)
+	end)
+
+	it("run command quotes files with spaces", function()
+		local cmd = runner.config.commands.lua("/my project/script.lua", "/my project/script")
+		assert.is_truthy(cmd:find('"'), "expected quotes around path with spaces")
+		assert.is_truthy(cmd:find("luajit"), "expected luajit prefix")
+	end)
+
+	it("test command is a function", function()
+		assert.are.same("function", type(runner.config.tests.lua))
+	end)
+
+	it("test command wraps the file in busted", function()
+		local cmd = runner.config.tests.lua("/home/user/my_spec.lua", "/home/user/my_spec")
+		assert.are.same('busted "/home/user/my_spec.lua"', cmd)
+	end)
+
+	it("test command quotes files with spaces", function()
+		local cmd = runner.config.tests.lua("/my project/my_spec.lua", "/my project/my_spec")
+		assert.is_truthy(cmd:find('"'), "expected quotes around path with spaces")
+		assert.is_truthy(cmd:find("busted"), "expected busted prefix")
+	end)
+
+	it("run command can be overridden to use plain lua", function()
+		runner.setup({
+			commands = {
+				lua = function(f, _)
+					return 'lua "' .. f .. '"'
+				end,
+			},
+		})
+		local cmd = runner.config.commands.lua("/home/user/script.lua", "")
+		assert.is_truthy(cmd:find("^lua "), "expected plain lua interpreter")
+	end)
+
+	it("test command can be overridden with busted flags", function()
+		runner.setup({
+			tests = {
+				lua = function(f, _)
+					return 'busted --verbose "' .. f .. '"'
+				end,
+			},
+		})
+		local cmd = runner.config.tests.lua("/home/user/my_spec.lua", "")
+		assert.is_truthy(cmd:find("--verbose"), "expected verbose flag in overridden test command")
+	end)
+
+	it("deep-merge preserves lua run when only test is overridden", function()
+		runner.setup({ tests = { lua = "busted --coverage" } })
+		assert.are.same("busted --coverage", runner.config.tests.lua)
+		assert.are.same("function", type(runner.config.commands.lua))
+	end)
+
+	it("deep-merge preserves lua test when only run is overridden", function()
+		runner.setup({ commands = { lua = "lua5.4" } })
+		assert.are.same("lua5.4", runner.config.commands.lua)
+		assert.are.same("function", type(runner.config.tests.lua))
+	end)
+
+	-- Window -------------------------------------------------------------------
+
+	it("opens a floating window for a lua buffer", function()
+		make_buf("lua")
+		runner.run()
+		assert.is_not_nil(current_float_config(), "expected a float for filetype 'lua'")
+	end)
+
+	it("window title contains the lua filename", function()
+		make_buf("lua")
+		local tmp = vim.fn.tempname() .. ".lua"
+		vim.api.nvim_buf_set_name(0, tmp)
+		runner.run()
+
+		local cfg = current_float_config()
+		assert.is_not_nil(cfg)
+		local title = type(cfg.title) == "table" and cfg.title[1][1] or cfg.title
+		assert.is_truthy(
+			title and title:find(vim.fn.fnamemodify(tmp, ":t")),
+			"title should contain filename, got: " .. tostring(title)
+		)
+	end)
+
+	it("test() opens a floating window for a lua buffer", function()
+		make_buf("lua")
+		runner.test()
+		assert.is_not_nil(current_float_config(), "expected a float for lua test()")
 	end)
 end)

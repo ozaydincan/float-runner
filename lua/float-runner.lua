@@ -33,12 +33,24 @@ local default_config = {
 			return string.format('g++ "%s" -o "%s" && "./%s"', f, r, r)
 		end,
 		rust = "cargo run",
+		go = function(f, _)
+			return string.format('go run "%s"', f)
+		end,
+		zig = "zig build run",
+		lua = function(f, _)
+			return string.format('luajit "%s"', f)
+		end,
 	},
 	tests = {
 		python = "python3 -m pytest -v",
 		c = "make test",
 		cpp = "make test",
 		rust = "cargo test",
+		go = "go test ./...",
+		zig = "zig build test",
+		lua = function(f, _)
+			return string.format('busted "%s"', f)
+		end,
 	},
 	window = {
 		width_ratio = 0.8,
@@ -173,7 +185,7 @@ local function spawn(cmd, title)
 				return
 			end
 
-			vim.schedule(function()
+			vim.defer_fn(function()
 				if not (state.buf and vim.api.nvim_buf_is_valid(state.buf)) then
 					return
 				end
@@ -185,7 +197,7 @@ local function spawn(cmd, title)
 				vim.bo[state.buf].modifiable = true
 				local lc = vim.api.nvim_buf_line_count(state.buf)
 				vim.api.nvim_buf_set_lines(state.buf, lc, -1, false, { "", msg })
-				vim.api.nvim_buf_set_extmark(state.buf, ns, lc + 1, 0, {
+				pcall(vim.api.nvim_buf_set_extmark, state.buf, ns, lc + 1, 0, {
 					end_col = #msg,
 					hl_group = hl,
 				})
@@ -200,7 +212,7 @@ local function spawn(cmd, title)
 				if ok and M.config.window.on_exit_close then
 					hide()
 				end
-			end)
+			end, 50)
 		end,
 	})
 
